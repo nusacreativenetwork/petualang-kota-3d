@@ -4,6 +4,16 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
 <title>Petualang Kota 3D — Eksplorasi Kota Kecil</title>
+<!-- PWA: installable + fully offline after the first visit (GitHub Pages
+     deployment). All references are relative; on file:// or portals
+     without these files they simply 404 and the game runs as before. -->
+<meta name="theme-color" content="#0b1c26">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Petualang Kota 3D">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-192.png">
 <style>
   * { margin:0; padding:0; box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
   html,body { width:100%; height:100%; overflow:hidden; background:#0b1c26; font-family:'Segoe UI', system-ui, -apple-system, Roboto, sans-serif; }
@@ -146,6 +156,7 @@
       <button class="btn blue" id="btnLobbyAch" data-i="achievements">🏆 PENCAPAIAN</button>
       <button class="btn grey" id="btnLobbyHow" data-i="howto">❓ CARA MAIN</button>
       <button class="btn grey" id="btnLobbySettings" data-i="settings">⚙️ PENGATURAN</button>
+      <button id="btnInstall" class="btn" type="button" style="display:none">📲 <span id="btnInstallTxt">INSTALL APLIKASI</span></button>
     </div>
     <div id="lobbyFooter">Petualang Kota 3D v1.0 • Nusa Creative Network</div>
   </div>
@@ -1763,5 +1774,160 @@ window.__KOTA = {
 };
 })();
 </script>
+<script>
+/* PWA service worker — cache-first app shell so the game works fully
+ * offline after the first visit. Guarded to http(s) only and fully
+ * try/caught: on file:// (downloaded single file) or portals without
+ * sw.js this is a silent no-op and the game runs exactly as before. */
+(function () {
+  try {
+    if (!('serviceWorker' in navigator)) return;
+    if (!/^https?:$/.test(location.protocol)) return;
+    window.addEventListener('load', function () {
+      try {
+        navigator.serviceWorker.register('sw.js').catch(function () {});
+      } catch (e) { /* no SW — online-only, game unaffected */ }
+    });
+  } catch (e) { /* registration is an enhancement, never a requirement */ }
+})();
+
+/* PWA install button — fires beforeinstallprompt when the browser offers
+ * it; otherwise shows short manual instructions (Android Chrome menu /
+ * iPhone Safari Share). Hidden when already installed (standalone). */
+(function () {
+  var MODE = 'dom';           /* 'dom' (button already in lobby) | 'overlay' (canvas games) */
+  var YFRAC = 0;           /* overlay: pill centre as a fraction of canvas height */
+  var ACCENT = '#f28c13', ONACCENT = '#ffffff';
+  var deferred = null, installed = false;
+
+  var TXT = {
+    id: {
+      label: '📲 INSTALL APLIKASI',
+      title: '📲 Pasang Petualang Kota 3D di HP',
+      android: 'Ketuk menu ⋮ di pojok kanan atas browser, lalu pilih "Instal aplikasi" atau "Tambahkan ke Layar utama".',
+      ios: 'Ketuk tombol Bagikan (Share) di Safari, lalu pilih "Tambah ke Layar Utama".',
+      generic: 'Buka menu browser kamu, lalu pilih "Instal aplikasi" / "Tambahkan ke Layar utama".',
+      close: 'Tutup'
+    },
+    en: {
+      label: '📲 INSTALL APP',
+      title: '📲 Install Petualang Kota 3D on your phone',
+      android: 'Tap the ⋮ menu at the top-right of the browser, then choose "Install app" or "Add to Home screen".',
+      ios: 'Tap the Share button in Safari, then choose "Add to Home Screen".',
+      generic: 'Open your browser menu, then choose "Install app" / "Add to Home screen".',
+      close: 'Close'
+    }
+  };
+
+  function lang() {
+    try { if (typeof LANG !== 'undefined' && LANG) return String(LANG).toLowerCase().indexOf('en') === 0 ? 'en' : 'id'; } catch (e) {}
+    try { if (typeof S !== 'undefined' && S && S.settings && S.settings.lang) return String(S.settings.lang).toLowerCase().indexOf('en') === 0 ? 'en' : 'id'; } catch (e) {}
+    try { if (typeof SAVE !== 'undefined' && SAVE && SAVE.lang) return String(SAVE.lang).toLowerCase().indexOf('en') === 0 ? 'en' : 'id'; } catch (e) {}
+    try { if (typeof S !== 'undefined' && S && S.lang) return String(S.lang).toLowerCase().indexOf('en') === 0 ? 'en' : 'id'; } catch (e) {}
+    return 'id';
+  }
+  function isStandalone() {
+    try { return (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) || window.navigator.standalone === true; } catch (e) { return false; }
+  }
+  function isIOS() { return /iphone|ipad|ipod/i.test(navigator.userAgent || ''); }
+  function inLobby() {
+    if (MODE === 'dom') return true; /* the button lives inside the lobby screen itself */
+    try { if (typeof screen !== 'undefined' && typeof screen === 'string') return screen === 'lobby' || screen === 'title'; } catch (e) {}
+    return true;
+  }
+
+  var btn = null, panel = null, panelText = null, panelTitle = null, panelClose = null;
+
+  function buildPanel() {
+    panel = document.createElement('div');
+    panel.style.cssText = 'position:fixed;inset:0;z-index:9998;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,.62);padding:20px;box-sizing:border-box;';
+    var card = document.createElement('div');
+    card.style.cssText = 'max-width:340px;width:100%;background:#141a26;color:#eef2f8;border:2px solid ' + ACCENT + ';border-radius:14px;padding:18px 16px 14px;font-family:\'Segoe UI\',system-ui,sans-serif;box-shadow:0 14px 44px rgba(0,0,0,.5);text-align:center;';
+    panelTitle = document.createElement('div');
+    panelTitle.style.cssText = 'font-size:16px;font-weight:700;margin-bottom:8px;';
+    panelText = document.createElement('div');
+    panelText.style.cssText = 'font-size:13.5px;line-height:1.55;color:#c8d4e6;';
+    panelClose = document.createElement('button');
+    panelClose.type = 'button';
+    panelClose.style.cssText = 'margin-top:14px;background:' + ACCENT + ';color:' + ONACCENT + ';border:0;border-radius:9px;padding:9px 22px;font-size:14px;font-weight:700;cursor:pointer;';
+    panelClose.addEventListener('click', function () { panel.style.display = 'none'; });
+    panel.addEventListener('click', function (ev) { if (ev.target === panel) panel.style.display = 'none'; });
+    card.appendChild(panelTitle); card.appendChild(panelText); card.appendChild(panelClose);
+    panel.appendChild(card);
+    document.body.appendChild(panel);
+  }
+
+  function showHelp() {
+    if (!panel) buildPanel();
+    var t = TXT[lang()];
+    panelTitle.textContent = t.title;
+    panelText.textContent = isIOS() ? t.ios : (/android/i.test(navigator.userAgent || '') ? t.android : t.generic);
+    panelClose.textContent = t.close;
+    panel.style.display = 'flex';
+  }
+
+  function onInstallClick() {
+    if (deferred) {
+      var p = deferred; deferred = null;
+      try {
+        p.prompt();
+        if (p.userChoice) p.userChoice.then(function (c) { if (c && c.outcome === 'accepted') { installed = true; refresh(); } }).catch(function () {});
+      } catch (e) { showHelp(); }
+    } else {
+      showHelp();
+    }
+  }
+
+  function ensureButton() {
+    if (MODE === 'dom') {
+      btn = document.getElementById('btnInstall');
+      if (btn && !btn.__pwaBound) { btn.__pwaBound = true; btn.addEventListener('click', onInstallClick); }
+      return btn;
+    }
+    if (!btn) {
+      btn = document.createElement('button');
+      btn.id = 'pwaInstallBtn';
+      btn.type = 'button';
+      btn.style.cssText = 'position:fixed;z-index:9997;transform:translate(-50%,-50%);background:' + ACCENT + ';color:' + ONACCENT + ';border:0;border-radius:999px;padding:8px 18px;font-family:\'Segoe UI\',system-ui,sans-serif;font-size:13.5px;font-weight:700;letter-spacing:.4px;box-shadow:0 6px 18px rgba(0,0,0,.45);cursor:pointer;display:none;white-space:nowrap;';
+      btn.addEventListener('click', onInstallClick);
+      document.body.appendChild(btn);
+    }
+    return btn;
+  }
+
+  function refresh() {
+    var b = ensureButton();
+    if (!b) return;
+    var t = TXT[lang()];
+    var span = (MODE === 'dom') ? document.getElementById('btnInstallTxt') : null;
+    var labelEl = span || b;
+    var want = span ? t.label.replace(/^📲\s*/, '') : t.label;
+    if (labelEl.textContent !== want) labelEl.textContent = want;
+    var show = !installed && !isStandalone() && inLobby();
+    if (MODE === 'overlay') {
+      var cv = document.getElementById('cv');
+      if (show && cv) {
+        var r = cv.getBoundingClientRect();
+        if (r.width > 0) {
+          b.style.left = (r.left + r.width / 2) + 'px';
+          b.style.top = (r.top + r.height * YFRAC) + 'px';
+        } else { show = false; }
+      }
+    }
+    b.style.display = show ? '' : 'none';
+  }
+
+  window.addEventListener('beforeinstallprompt', function (e) {
+    try { e.preventDefault(); } catch (err) {}
+    deferred = e; refresh();
+  });
+  window.addEventListener('appinstalled', function () { installed = true; deferred = null; refresh(); });
+  window.addEventListener('resize', refresh);
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', function () { refresh(); });
+  refresh();
+  setInterval(refresh, 600);
+})();
+</script>
+
 </body>
 </html>
